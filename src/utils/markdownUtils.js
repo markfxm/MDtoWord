@@ -81,24 +81,24 @@ export const renderMarkdownWithMath = (text, options = {}) => {
 
   const { isForWord = false, isPreserveBreaks = true } = options;
 
-  let mathTokens = {};
-  let tokenIndex = 0;
   const normalizedText = normalizeBracketMathBlocks(text);
+  const mathTokens = [];
+  let prefix = '@@@MATH';
+  while (normalizedText.includes(prefix)) prefix += 'X';
+  const storeMath = (content, display) => {
+    const index = mathTokens.length;
+    mathTokens.push({ text: cleanupMathContent(content).trim(), display });
+    return `${prefix}${index}@@@`;
+  };
 
   // 1. 提取块级公式
   let processedText = normalizedText.replace(/\$\$([\s\S]+?)\$\$/g, (match, mathContent) => {
-    let token = `@@@MATHBLOCK${tokenIndex}@@@`;
-    mathTokens[token] = { text: cleanupMathContent(mathContent), display: true };
-    tokenIndex++;
-    return `\n\n${token}\n\n`;
+    return `\n\n${storeMath(mathContent, true)}\n\n`;
   });
 
   // 1.5 提取行内公式
   processedText = processedText.replace(/\$([^$\n]+?)\$/g, (match, mathContent) => {
-    let token = `@@@MATHINLINE${tokenIndex}@@@`;
-    mathTokens[token] = { text: cleanupMathContent(mathContent), display: false };
-    tokenIndex++;
-    return token;
+    return storeMath(mathContent, false);
   });
 
   // 3. 基础 markdown 解析
@@ -171,20 +171,25 @@ export const renderMarkdownWithMath = (text, options = {}) => {
     html = tempDiv.innerHTML;
   }
 
-  // 4. 填补渲染后的公式
-  for (let token in mathTokens) {
-    let mathInfo = mathTokens[token];
+  // 只扫描一次 HTML。缓存仅在本次渲染中共享，行内和独立公式分开计算。
+  const rendered = new Map();
+  return html.replace(new RegExp(prefix + '([0-9]+)@@@', 'g'), (token, index) => {
+    const mathInfo = mathTokens[index];
+    if (!mathInfo) return token;
+    const key = (mathInfo.display ? 'block:' : 'inline:') + mathInfo.text;
+    if (rendered.has(key)) return rendered.get(key);
     try {
-      const renderedMath = katex.renderToString(mathInfo.text.trim(), {
+      const renderedMath = katex.renderToString(mathInfo.text, {
         displayMode: mathInfo.display,
         output: isForWord ? 'mathml' : 'htmlAndMathml',
         throwOnError: false
       });
-      html = html.split(token).join(renderedMath);
+      rendered.set(key, renderedMath);
+      return renderedMath;
     } catch (e) {
       console.error('KaTeX error:', e);
-      html = html.split(token).join(`<span style="color:red">[公式错误: ${mathInfo.text}]</span>`);
+      const safeText = mathInfo.text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+      return `<span style="color:red">[公式错误: ${safeText}]</span>`;
     }
-  }
-  return html;
+  });
 };

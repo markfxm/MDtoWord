@@ -7,17 +7,17 @@
         <span class="tagline">粘贴你的文章，一键导出排版完美的 .docx 文档</span>
       </div>
       <div class="header-right">
-        <label class="compatibility-toggle" title="导出为图片格式，解决 WPS 和旧版 Word 公式乱码问题">
+        <label class="compatibility-toggle" title="简单行内公式保留文本，复杂公式和独立公式转为图片">
           <input type="checkbox" v-model="isWpsCompatible">
-          <span>公式转为图片 (WPS 专用兼容模式)</span>
-          <span style="color:#e67e22; font-size:0.85rem;">（不勾选 = Word 可编辑公式）</span>
+          <span>公式转为图片（WPS 兼容模式）</span>
+          <span class="mode-hint">{{ isWpsCompatible ? '简单行内公式保留文本' : '优先生成 Word 可编辑公式' }}</span>
         </label>
         <label class="compatibility-toggle" title="允许单换行直接转换为换行符">
           <input type="checkbox" v-model="isPreserveBreaks">
           <span>保留换行</span>
         </label>
         <div class="download-container">
-          <div class="download-hint-text">
+          <div v-if="!exportProgress" class="download-hint-text">
             若导出格式不理想，推荐尝试右下的“复制预览”
           </div>
           <button class="download-btn" @click="downloadWord" :disabled="isDownloading">
@@ -26,8 +26,20 @@
                 d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"></path>
             </svg>
             <span v-else class="spinner"></span>
-            {{ isDownloading ? '正在处理...' : '下载 Word' }}
+            {{ isDownloading ? '正在导出' : '下载 Word' }}
           </button>
+          <section v-if="exportProgress" class="export-progress" aria-label="Word 导出进度">
+            <div class="progress-row">
+              <strong role="status">{{ exportStage }}</strong>
+              <span>已用时 {{ elapsedTime }}</span>
+            </div>
+            <progress :value="exportPercent" max="100" aria-label="导出进度"></progress>
+            <div class="progress-row">
+              <span v-if="exportProgress.mathTotal">公式 {{ exportProgress.mathDone }} / {{ exportProgress.mathTotal }}</span>
+              <span v-if="exportProgress.imagesTotal">插图 {{ exportProgress.imagesDone }} / {{ exportProgress.imagesTotal }}</span>
+              <strong>{{ exportPercent }}%</strong>
+            </div>
+          </section>
         </div>
       </div>
     </header>
@@ -110,7 +122,7 @@
 </template>
 
 <script setup>
-import { ref, computed } from 'vue';
+import { ref, computed, onUnmounted } from 'vue';
 import { renderMarkdownWithMath } from '../utils/markdownUtils.js';
 import { downloadWord as exportWordUtility } from '../utils/exportWord.js';
 
@@ -232,15 +244,59 @@ const previewHtml = computed(() => {
   });
 });
 
-// 下载 Word 文档的处理函数
+const exportProgress = ref(null);
+const elapsedSeconds = ref(0);
+const elapsedTime = computed(() => {
+  const seconds = elapsedSeconds.value;
+  return [Math.floor(seconds / 60), seconds % 60].map(n => String(n).padStart(2, '0')).join(':');
+});
+const stageNames = {
+  preparing: '正在准备文档', math: '正在转换公式', images: '正在嵌入插图',
+  packing: '正在生成 Word 文档', done: '已开始下载'
+};
+const exportStage = computed(() => stageNames[exportProgress.value?.stage]);
+const exportPercent = computed(() => {
+  const progress = exportProgress.value;
+  if (!progress || progress.stage === 'preparing') return 0;
+  if (progress.stage === 'done') return 100;
+  // 公式和插图按实际完成量计数，文档打包及触发下载算最后一步。
+  return Math.floor(100 * (progress.mathDone + progress.imagesDone)
+    / (progress.mathTotal + progress.imagesTotal + 1));
+});
+let elapsedTimer;
+let hideTimer;
+onUnmounted(() => {
+  clearInterval(elapsedTimer);
+  clearTimeout(hideTimer);
+});
+
 const downloadWord = async () => {
+  if (isDownloading.value) return;
+  const started = performance.now();
+  const updateTime = () => { elapsedSeconds.value = Math.floor((performance.now() - started) / 1000); };
   await exportWordUtility({
-    previewEl: document.querySelector('.preview'),
+    previewEl: previewRef.value,
     markdownContent: markdownContent.value,
     isWpsCompatible: isWpsCompatible.value,
     documentTitle: documentTitle.value,
-    onDownloadStart: () => { isDownloading.value = true; },
-    onDownloadEnd: () => { isDownloading.value = false; }
+    onDownloadStart: () => {
+      clearTimeout(hideTimer);
+      isDownloading.value = true;
+      exportProgress.value = { stage: 'preparing' };
+      elapsedSeconds.value = 0;
+      elapsedTimer = setInterval(updateTime, 1000);
+    },
+    onProgress: progress => { exportProgress.value = progress; },
+    onDownloadEnd: () => {
+      clearInterval(elapsedTimer);
+      updateTime();
+      isDownloading.value = false;
+      if (exportProgress.value.stage === 'done') {
+        hideTimer = setTimeout(() => { exportProgress.value = null; }, 2500);
+      } else {
+        exportProgress.value = null;
+      }
+    }
   });
 };
 
@@ -546,6 +602,42 @@ const processImage = async (file) => {
   display: flex;
   align-items: center;
   gap: 12px;
+}
+
+.mode-hint {
+  color: #6b7280;
+  font-size: 0.8rem;
+}
+
+.export-progress {
+  order: -1;
+  min-width: 215px;
+  font-size: 0.75rem;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+  color: #4b5563;
+}
+
+.progress-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.progress-row strong { color: #1d4ed8; }
+.progress-row:last-child strong { margin-left: auto; }
+
+.export-progress progress {
+  display: block;
+  width: 100%;
+  height: 8px;
+  margin: 3px 0;
+  accent-color: #2563eb;
+}
+
+@media (max-width: 1150px) {
+  .mode-hint, .download-hint-text, .tagline { display: none; }
+  .header, .header-right { gap: 12px; flex-wrap: wrap; }
 }
 
 .download-hint-text {
