@@ -218,7 +218,7 @@ export const downloadWord = async ({
       await inlineImagesForWord(images, done => report('images', formulas.length, done));
     }
     report('packing', formulas.length, images.length);
-    await new Promise(resolve => setTimeout(resolve, 0));
+    if (!document.hidden) await new Promise(resolve => setTimeout(resolve, 0));
     const convertedDocx = native
       ? await native.nativeDocxBlob(clone, equations)
       : await htmlWordBlob(clone);
